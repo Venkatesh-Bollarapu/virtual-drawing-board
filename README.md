@@ -1,212 +1,164 @@
-# 🎬 AutoStream AI Sales Agent
+# Gesture-Controlled Virtual Drawing Board
 
-A production-quality conversational AI agent for AutoStream — an AI-powered video editing SaaS. Built with Python + Anthropic Claude (Haiku), featuring intent detection, RAG retrieval, multi-turn memory, and automated lead capture.
+A touchless drawing app: draw, erase, pick colours and change the brush size using only hand gestures in front of a webcam. It comes in two forms that share the same gesture logic:
 
----
+- **Airink web studio** (`web/`): a React website with a landing page, a drawing studio and an in-browser low-light lab. Hand tracking runs inside the browser, so video never leaves the device.
+- **Desktop app** (Python, OpenCV and MediaPipe): the original app, plus an optional **gesture classifier you can train on your own hand** with PyTorch.
 
-## ⚡ Setup Instructions
+**Live demo:** _add your link here after deploying, for example `https://venkatesh-bollarapu.github.io/virtual-drawing-board/` (see "Deploy the website")_
 
-### 1. Clone / download the project
-```bash
-cd autostream_agent
+## Features
+
+- Real-time hand tracking with MediaPipe's 21-point hand landmark model
+- Six gestures: draw, pause, erase, resize brush, select colour, none
+- Smooth strokes (exponential smoothing of the fingertip path, `--alpha`)
+- Brush size set by the thumb-to-little-finger distance, mapped onto a clamped range (2-25 px)
+- Colour bar (blue / pink / green / eraser) selected with a pinch
+- **Low-light mode** - dark frames are denoised, brightened and contrast-corrected before detection
+- **Learned gestures (optional)** - record your own samples, train a small neural network, plug it in with `--model`
+- Save the drawing (`s`), clear it (`c`), quit (`q`)
+
+## How it works
+
+```
+webcam frame -> mirror -> low-light boost (only if dark) -> MediaPipe Hands (21 landmarks)
+             -> gesture classifier (rules or trained model) -> draw / erase / resize / pick colour
+             -> overlay strokes on the camera view
 ```
 
-### 2. Create a virtual environment (recommended)
-```bash
-python -m venv venv
-source venv/bin/activate        # macOS/Linux
-venv\Scripts\activate           # Windows
-```
+| Gesture | Hand shape | Action |
+|---|---|---|
+| draw | index finger up | draw with the current colour |
+| pause | index + middle up | lift the pen |
+| erase | index + middle + ring up | erase around the fingertip |
+| resize | all four fingers up | thumb-to-little-finger distance sets brush size |
+| select | thumb and index pinched, over the colour bar | choose a colour |
+| none | anything else | nothing |
 
-### 3. Install dependencies
+The rule-based classifier checks which fingers are extended by comparing each fingertip's distance from the wrist with its middle joint's distance. This keeps working when the hand is tilted, and all thresholds are relative to hand size, so it does not depend on how far you are from the camera.
+
+## Quick start
+
+Use **Python 3.9 - 3.12**. The project pins `mediapipe==0.10.21`, because newer MediaPipe releases removed the `mp.solutions` API that this code uses.
+
 ```bash
+git clone https://github.com/Venkatesh-Bollarapu/virtual-drawing-board.git
+cd virtual-drawing-board
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 4. Set your Anthropic API key
+**Desktop app** (fastest, best for real-time drawing):
+
 ```bash
-export ANTHROPIC_API_KEY="sk-ant-..."   # macOS/Linux
-set ANTHROPIC_API_KEY=sk-ant-...        # Windows CMD
+python gesture_drawing_board.py
 ```
 
-### 5. Run the agent
+Options: `--lowlight auto|on|off`, `--model models/gesture_model.npz`, `--alpha 0.5`, `--no-flip`, `--camera 1`.
+
+**Web studio** (needs Node.js 20 or newer):
+
 ```bash
-python main.py
+cd web
+npm install
+npm run dev        # open http://localhost:5173 and allow the camera
 ```
 
-That's it. No database, no Docker, no cloud setup required.
+## Web studio
 
----
-
-## 🏗️ Architecture Explanation (~250 words)
-
-### Why this framework?
-
-Rather than adding LangGraph or LangChain as heavy dependencies, this agent implements the **same state-machine pattern** LangGraph uses — but natively in Python with zero framework overhead. The result is a cleaner, faster-starting, more readable codebase with a single dependency (`anthropic`). Every module maps 1:1 to a LangGraph node concept.
-
-### Module Breakdown
-
-| Module | Role |
+| Part | What it does |
 |---|---|
-| **Intent Detection** | Hybrid: rule-based fast path for greetings/high-intent phrases; LLM fallback (Claude Haiku) for ambiguous inputs |
-| **RAG Retrieval** | Keyword-scoring over a local `knowledge_base.json`. Each document has a `keywords` list; query terms are matched and top-2 docs are injected into the LLM prompt |
-| **Memory / State** | A plain Python `dict` (`state`) persists across all turns — holding conversation history, detected intent, collected lead fields, and a `lead_captured` flag. Passed by reference through every agent function |
-| **Tool Execution** | `mock_lead_capture()` is guarded by a strict condition check in `maybe_fire_lead_tool()` — fires **only** when intent is `high_intent` AND all 3 fields (name, email, platform) are present AND hasn't fired before |
-| **Agent Loop** | `run_agent_turn()` orchestrates all modules in sequence each turn, producing a response and returning updated state |
+| Landing page | Explains the project: features, the four-step pipeline, the five gestures, a low-light before/after, the tech stack |
+| Studio > Draw | Live camera board: gestures, colour bar, brush size, undo, clear, save as PNG, mouse fallback when there is no webcam |
+| Studio > Low-light lab | Records about 8 seconds from your camera, darkens the frames in steps, and measures how often a hand is still found with no boost, a gentle boost and a strong boost. It then recommends a setting (including "leave the boost off" if nothing helps) and can apply it to the studio. Copy the table or download the CSV |
 
-### How Memory Works
+The lab only counts frames in which a hand was found at full brightness, and reports "hand found", not landmark accuracy. Its numbers are measured on the visitor's own device, so quote them as measured on your own setup. The web boost is a JavaScript version of the desktop boost: the gentle option is blur plus gamma, the strong option adds a contrast stretch (the desktop uses OpenCV's CLAHE for that step). Whether a boost helps depends on the camera, so the lab decides; on one test camera the strong boost made detection worse.
 
-There is **no external DB**. All state lives in a single `dict` for the session lifetime. `conversation_history` is passed directly to the Claude API each turn, giving the model full context. Lead fields are extracted incrementally — one per turn — using regex + heuristics, then stored in `state["lead_info"]`.
+## Deploy the website
 
----
+The site is static files (`web/dist`), so hosting is free and there is no server.
 
-## 📱 WhatsApp Integration Answer
+**GitHub Pages (recommended, already set up)**
 
-### How it works: Webhooks + Backend Bridge
+1. Push this repo to GitHub as `Venkatesh-Bollarapu/virtual-drawing-board` on branch `main`.
+2. On GitHub open **Settings > Pages**, and under **Build and deployment > Source** choose **GitHub Actions**.
+3. Open the **Actions** tab. The workflow "Deploy website" runs on every push (or press **Run workflow**). After about two minutes the site is live at `https://venkatesh-bollarapu.github.io/virtual-drawing-board/`.
+4. Paste that link at the top of this README, in the repo's About box, and on your resume.
 
-```
-WhatsApp User
-     │
-     │  (sends message)
-     ▼
-WhatsApp Business API (Meta)
-     │
-     │  POST webhook to your server
-     ▼
-FastAPI / Flask Backend  ─────────────────────────────┐
-     │                                                 │
-     │  1. Parse incoming JSON payload                 │
-     │  2. Extract sender phone + message text         │
-     │  3. Load or create session state for that phone │
-     │  4. Call run_agent_turn(message, state, ...)    │
-     │  5. Get agent response                          │
-     │  6. Send response via WhatsApp API              │
-     └─────────────────────────────────────────────────┘
-```
+If your repository has a different name, the link changes accordingly; nothing else needs editing, because the site uses relative paths.
 
-### Step-by-step integration:
+**Netlify or Vercel (alternative):** import the repo; `web/netlify.toml` and `web/vercel.json` already contain the build settings (build `npm run build`, publish `web/dist`).
 
-**1. Register a webhook** with Meta's WhatsApp Business API pointing to your server URL (e.g., `https://yourdomain.com/webhook`).
+The camera only works on HTTPS pages or on localhost. All three hosts above use HTTPS.
 
-**2. Receive messages** — Meta POSTs a JSON payload containing the sender's phone number and message body to your endpoint.
+## Low-light mode
 
-**3. Session management** — Use a `dict` keyed by phone number to store per-user `state` objects (or Redis for production). This gives each WhatsApp user their own persistent conversation memory.
+Webcam frames in a dim room are dark and full of sensor noise. For frames with an average brightness below 90 (out of 255) the app:
 
-**4. Run the agent** — Pass the extracted message + that user's state into `run_agent_turn()`. Get back the response string.
+1. blurs very dark frames slightly, because brightening noise makes the detector fail
+2. applies gamma correction towards a target brightness
+3. applies CLAHE (adaptive histogram equalisation) on the lightness channel
 
-**5. Reply** — Use the WhatsApp API's `messages` endpoint to send the agent's response back to the user's phone number.
+Measure the effect on your own footage instead of guessing. Use the **Low-light lab** in the web studio, or record a short clip in normal light with your hand visible and run:
 
-**6. Webhook verification** — Meta requires your endpoint to respond to a `GET` verification challenge with a token before it starts sending `POST` events.
-
-### Minimal FastAPI example:
-```python
-from fastapi import FastAPI, Request
-from main import run_agent_turn, create_initial_state, load_knowledge_base
-from anthropic import Anthropic
-
-app = FastAPI()
-sessions = {}  # phone_number → state
-kb = load_knowledge_base()
-client = Anthropic()
-
-@app.post("/webhook")
-async def whatsapp_webhook(request: Request):
-    body = await request.json()
-    phone = body["entry"][0]["changes"][0]["value"]["messages"][0]["from"]
-    text  = body["entry"][0]["changes"][0]["value"]["messages"][0]["text"]["body"]
-
-    if phone not in sessions:
-        sessions[phone] = create_initial_state()
-
-    response, sessions[phone] = run_agent_turn(text, sessions[phone], kb, client)
-    # send `response` back via WhatsApp API here
-    return {"status": "ok"}
+```bash
+python eval_lowlight.py --source my_hand_clip.mp4
 ```
 
----
+The script darkens each frame to several levels (adding sensor-like noise) and reports the percentage of frames in which the hand is still detected with and without the boost. Results are saved to `results/lowlight_hands.csv`, `.md` and `.png`. It only checks that a hand was *found*, not that the landmarks are accurate.
 
-## 🎬 Demo Script (for video recording)
+## Train your own gesture model (optional)
 
-https://drive.google.com/file/d/15S6geuOruIIPuAvZWYyTy8lFqxLs8dEO/view?usp=drive_link
-
----
-
-**Turn 1 — Greeting**
-> **You:** Hey there!
-
-*Expected response:* "Hi! I'm Aria from AutoStream 👋 I'd love to help you create stunning videos with AI. Are you looking to learn about our plans, or do you have a specific question?"
-
----
-
-**Turn 2 — Product Query (triggers RAG)**
-> **You:** What plans do you offer? What's the difference?
-
-*Expected response:* Explains Basic ($29/mo, 10 videos, 720p) vs Pro ($79/mo, unlimited, 4K, AI captions, 24/7 support). Sourced from knowledge base.
-
----
-
-**Turn 3 — Policy Query (triggers RAG)**
-> **You:** What's your refund policy?
-
-*Expected response:* Explains 7-day refund window. Email support@autostream.ai with order ID.
-
----
-
-**Turn 4 — High Intent signal (triggers lead collection mode)**
-> **You:** The Pro plan sounds great. I want to sign up!
-
-*Expected response:* "Awesome! I'd love to get you set up on Pro 🎉 Could I start with your name?"
-
-*(Logs will show: `Intent (rule-based): high_intent`, `collecting_lead = True`)*
-
----
-
-**Turn 5 — Provide name**
-> **You:** Sarah Johnson
-
-*Expected response:* "Nice to meet you, Sarah! What's the best email address for your account?"
-
----
-
-**Turn 6 — Provide email**
-> **You:** sarah.johnson@gmail.com
-
-*Expected response:* "Perfect! And which platform are you primarily creating content for — YouTube, TikTok, Instagram, LinkedIn?"
-
----
-
-**Turn 7 — Provide platform (fires lead tool)**
-> **You:** I'm mainly on YouTube
-
-*Expected response:* "You're all set, Sarah! 🎬 Our team will reach out to sarah.johnson@gmail.com shortly to get your Pro account activated..."
-
-*(Console shows the `LEAD CAPTURED SUCCESSFULLY` block with all 3 fields)*
-
----
-
-**Turn 8 — Follow-up (memory test)**
-> **You:** Will I get the 4K exports right away?
-
-*Expected response:* Answers yes, confirms it's part of Pro — agent remembers the full context.
-
----
-
-## 📁 Project Structure
-
-```
-autostream_agent/
-├── main.py              # Full agent: all modules + CLI loop
-├── knowledge_base.json  # RAG document store (local JSON)
-├── requirements.txt     # Single dependency: anthropic
-└── README.md            # This file
+```bash
+pip install -r requirements-train.txt
+python collect_gestures.py          # keys 0-5 choose a gesture, SPACE starts/stops recording
+python train_gesture_model.py       # trains and saves models/gesture_model.npz + results/gesture_*
+python gesture_drawing_board.py --model models/gesture_model.npz
 ```
 
----
+- Landmarks are saved relative to the wrist and divided by hand size, so position and distance do not matter.
+- Training data is augmented (small random rotation, scale and jitter); validation data is not.
+- Train and validation are split **by recording session**, not by frame. Frames from one recording are almost identical, so a random split would leak and report a misleadingly high accuracy.
+- The script saves the loss curves, a confusion matrix, and compares the learned model with the rule-based classifier on the same validation sessions.
+- At run time the model is evaluated with plain NumPy, so PyTorch is only needed for training.
 
-## 🔑 Key Design Decisions
+## Project structure
 
-- **No LangChain/LangGraph dependency** — same patterns, zero framework weight. Easier to deploy, easier to read.
-- **Claude Haiku** — fastest and most cost-effective model for classification + chat.
-- **Keyword RAG over vector DB** — sufficient for a small, curated knowledge base; no embedding model needed; instant startup.
-- **Incremental field extraction** — regex + heuristics extract lead info turn-by-turn, reducing user friction vs. a single form-like prompt.
-- **Tool guard** — `maybe_fire_lead_tool()` is a pure function with explicit precondition checks, making it impossible to accidentally fire early.
+```
+web/                       Airink website (React + Vite + Tailwind), see web/README.md
+.github/workflows/         deploy-web.yml publishes web/ to GitHub Pages
+gesture_drawing_board.py   desktop app
+board_engine.py            drawing logic of the desktop app
+gestures.py                landmark helpers, rule-based classifier, NumPy model inference
+lowlight.py                low-light boost + dim-room simulation
+benchmark.py               low-light benchmark (used by eval_lowlight.py)
+eval_lowlight.py           command-line benchmark -> results/
+collect_gestures.py        record your own gesture samples
+train_gesture_model.py     train / evaluate the gesture classifier (PyTorch)
+assets/                    colour-bar images
+tests/                     Python unit tests (no camera needed)
+results/, models/          generated outputs
+```
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v      # desktop logic
+cd web && npm test                           # website logic: gestures, drawing/undo, low-light, benchmark
+```
+
+## Limitations
+
+- One hand at a time; the same-lighting and plain-background assumptions of any webcam tracker apply.
+- Thresholds such as `PINCH_RATIO` in `gestures.py` may need tuning for your hand and camera.
+- Very dark scenes can still fail - low-light mode improves detection, it does not make it perfect.
+- The desktop app has no undo; the web studio does.
+- The web studio uses the rule-based gestures only (no trained model).
+
+## Tech stack
+
+Web: React, Vite, Tailwind CSS, MediaPipe Hands (WebAssembly), Canvas, Vitest, GitHub Actions. Desktop: Python, OpenCV, MediaPipe, NumPy, PyTorch (training only), Matplotlib.
+
+## License
+
+MIT - see `LICENSE`.

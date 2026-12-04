@@ -1,4 +1,5 @@
-opencv-python
-mediapipe
-numpy
-pyautogui
+# Use Python 3.9 - 3.12. Newer MediaPipe releases removed the `mp.solutions` API this project uses.
+opencv-python>=4.8
+mediapipe==0.10.21
+numpy>=1.24,<2
+matplotlib>=3.7

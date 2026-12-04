@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+# your own recordings / drawings (commit models and results, not raw data)
+data/
+drawings/*.png
+venv/
+*.zip

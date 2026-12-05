@@ -7,6 +7,7 @@ reports the % of frames where MediaPipe still finds the hand - without and with 
 Run:  python eval_lowlight.py --source my_hand_clip.mp4
       python eval_lowlight.py --source my_hand_photos/ --factors 1 0.5 0.3 0.15
 Outputs: results/lowlight_hands.csv, results/lowlight_hands.md, results/lowlight_hands.png
+(The browser version has the same experiment: open the web studio and use the "Low-light lab" tab.)
 
 Note: it counts a frame as 'detected' when a hand is found; it cannot check the landmarks are right. Also record a
 real dim-room clip with your phone and pass it with --factors 1 to confirm the simulated result.
@@ -15,45 +16,15 @@ import argparse
 import csv
 from pathlib import Path
 
-import cv2
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import mediapipe as mp
 import numpy as np
 
-import lowlight
+from benchmark import load_frames, rows_to_markdown, run_benchmark
 
 ROOT = Path(__file__).resolve().parent
-VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
-
-
-def load_frames(source, max_frames):
-    p = Path(source)
-    if p.is_dir():
-        files = sorted(f for f in p.iterdir() if f.suffix.lower() in IMAGE_EXT)
-        frames = [cv2.imread(str(f)) for f in files[:max_frames]]
-    elif p.suffix.lower() in IMAGE_EXT:
-        frames = [cv2.imread(str(p))]
-    else:
-        cap = cv2.VideoCapture(str(p))
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        picks = set(np.linspace(0, max(total - 1, 0), min(max_frames, max(total, 1))).astype(int).tolist())
-        frames, i = [], 0
-        while True:
-            ok, fr = cap.read()
-            if not ok:
-                break
-            if i in picks:
-                frames.append(fr)
-            i += 1
-        cap.release()
-    frames = [f for f in frames if f is not None]
-    if not frames:
-        raise SystemExit(f"No frames could be read from {source}")
-    return frames
 
 
 def main():
@@ -66,28 +37,12 @@ def main():
     ap.add_argument("--det-conf", type=float, default=0.7, help="same as the app's detection confidence")
     args = ap.parse_args()
 
-    frames = load_frames(args.source, args.max_frames)
-    rng = np.random.default_rng(0)
-    hands = mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=1, min_detection_confidence=args.det_conf)
-
-    def found(img):
-        return bool(hands.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).multi_hand_landmarks)
-
-    rows = []
-    for f in args.factors:
-        raw_hits = boost_hits = 0
-        bright = []
-        for fr in frames:
-            dark = lowlight.darken(fr, f, args.noise, rng)
-            bright.append(lowlight.mean_brightness(dark))
-            raw_hits += found(dark)
-            boost_hits += found(lowlight.auto_enhance(dark, 'auto')[0])  # same rule as the app
-        n = len(frames)
-        rows.append({"brightness_factor": f, "mean_brightness": round(float(np.mean(bright)), 1), "frames": n,
-                     "detected_without_boost_%": round(100 * raw_hits / n, 1),
-                     "detected_with_boost_%": round(100 * boost_hits / n, 1)})
-        print(rows[-1])
-    hands.close()
+    try:
+        frames = load_frames(args.source, args.max_frames)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    rows = run_benchmark(frames, args.factors, args.noise, args.det_conf,
+                         progress=lambda frac, text: print(f"[{frac:>4.0%}] {text}"))
 
     out = ROOT / "results"
     out.mkdir(exist_ok=True)
@@ -95,12 +50,8 @@ def main():
         w = csv.DictWriter(fh, fieldnames=rows[0].keys())
         w.writeheader()
         w.writerows(rows)
-    md = ["| brightness factor | mean brightness (0-255) | frames | detected without boost | detected with boost |",
-          "|---|---|---|---|---|"]
-    for r in rows:
-        md.append(f"| {r['brightness_factor']} | {r['mean_brightness']} | {r['frames']} | "
-                  f"{r['detected_without_boost_%']}% | {r['detected_with_boost_%']}% |")
-    (out / "lowlight_hands.md").write_text("\n".join(md) + "\n")
+    md = rows_to_markdown(rows)
+    (out / "lowlight_hands.md").write_text(md)
 
     x = np.arange(len(rows))
     plt.figure(figsize=(6.5, 4))
@@ -110,7 +61,7 @@ def main():
     plt.xlabel("brightness (1.0 = original, lower = darker)"); plt.ylabel("frames with hand detected (%)")
     plt.ylim(0, 105); plt.legend(); plt.tight_layout()
     plt.savefig(out / "lowlight_hands.png", dpi=150)
-    print("\n" + "\n".join(md))
+    print("\n" + md)
     print("saved results/lowlight_hands.[csv|md|png]")
 
 

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Camera, Check, CheckCircle2, Copy, Download, Play, RotateCcw } from 'lucide-react'
-import { getTracker } from '../lib/handTracker.js'
 import { HAND_CONNECTIONS } from '../lib/gestures.js'
-import { MIN_RELIABLE_FRAMES, recommend, rowsToCsv, rowsToMarkdown, runBenchmark } from '../lib/benchmark.js'
+import { MIN_RELIABLE_FRAMES, recommend, rowsToCsv, rowsToMarkdown } from '../lib/benchmark.js'
+import { api, canvasBlob } from '../lib/api.js'
 import { Panel } from './ui.jsx'
 
 const W = 640
@@ -11,15 +11,14 @@ const FRAMES = 30
 const INTERVAL = 250
 const COLORS = { none: '#6f86a3', gentle: '#5be3e6', full: '#ffb547' }
 
-function drawCover(ctx, video) {
+function drawCover(ctx, video, mirror = false) {
   const vw = video.videoWidth || W
   const vh = video.videoHeight || H
   const s = Math.max(W / vw, H / vh)
   const sw = W / s
   const sh = H / s
   ctx.save()
-  ctx.translate(W, 0)
-  ctx.scale(-1, 1)
+  if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1) }
   ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H)
   ctx.restore()
 }
@@ -76,7 +75,7 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
   const lmRef = useRef(null) // latest hand landmarks, drawn over the preview
   phaseRef.current = phase
 
-  // live preview, plus a quick check that a hand is visible before recording
+  // live preview, plus a quick check (done by the Python server) that a hand is visible before recording
   useEffect(() => {
     if (!active || cam !== 'on') return
     let raf, alive = true
@@ -85,35 +84,34 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
     const ctx = preview.current.getContext('2d')
     const loop = () => {
       const v = videoRef.current
-      if (v && v.readyState >= 2) drawCover(ctx, v)
+      if (v && v.readyState >= 2) drawCover(ctx, v, true)
       const lm = lmRef.current
       if (lm && phaseRef.current !== 'capturing' && phaseRef.current !== 'running') {
         ctx.save()
         ctx.strokeStyle = 'rgba(91,227,230,0.95)'; ctx.lineWidth = 3; ctx.lineCap = 'round'
-        for (const [a, b] of HAND_CONNECTIONS) { ctx.beginPath(); ctx.moveTo(lm[a].x * W, lm[a].y * H); ctx.lineTo(lm[b].x * W, lm[b].y * H); ctx.stroke() }
+        for (const [a, b] of HAND_CONNECTIONS) { ctx.beginPath(); ctx.moveTo(lm[a][0], lm[a][1]); ctx.lineTo(lm[b][0], lm[b][1]); ctx.stroke() }
         ctx.fillStyle = '#fff'
-        for (const p of lm) { ctx.beginPath(); ctx.arc(p.x * W, p.y * H, 3.5, 0, Math.PI * 2); ctx.fill() }
+        for (const p of lm) { ctx.beginPath(); ctx.arc(p[0], p[1], 3.5, 0, Math.PI * 2); ctx.fill() }
         ctx.restore()
       }
       raf = requestAnimationFrame(loop)
     }
     loop()
     ;(async () => {
-      const tracker = await getTracker().catch(() => null)
-      while (alive && tracker) {
+      while (alive) {
         if (phaseRef.current === 'ready' || phaseRef.current === 'done' || phaseRef.current === 'error') {
           try {
-            // detect on a clean copy of the camera frame (without the skeleton drawn on top)
             const v = videoRef.current
             if (v && v.readyState >= 2) {
               drawCover(clean.getContext('2d'), v)
-              const lm = await tracker.detect(clean, { reset: true })
-              lmRef.current = lm
-              setHandSeen(!!lm)
+              const res = await api.detect(await canvasBlob(clean))
+              if (!alive) break
+              lmRef.current = res.points
+              setHandSeen(!!res.handFound)
             }
-          } catch { /* ignore */ }
+          } catch { /* the header shows the server status */ }
         } else lmRef.current = null
-        await new Promise((r) => setTimeout(r, 60))
+        await new Promise((r) => setTimeout(r, 150))
       }
     })()
     return () => { alive = false; cancelAnimationFrame(raf) }
@@ -124,27 +122,19 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
     try {
       setPhase('capturing')
       setProgress(0)
-      const tracker = await getTracker()
       const frames = []
       const c = document.createElement('canvas')
       c.width = W; c.height = H
       const ctx = c.getContext('2d', { willReadFrequently: true })
       for (let i = 0; i < FRAMES; i++) {
         drawCover(ctx, videoRef.current)
-        frames.push(ctx.getImageData(0, 0, W, H))
+        frames.push(await canvasBlob(c, 0.92))
         setProgress((i + 1) / FRAMES)
         await new Promise((r) => setTimeout(r, INTERVAL))
       }
       setPhase('running')
-      setProgress(0)
-      const dc = document.createElement('canvas')
-      dc.width = W; dc.height = H
-      const dctx = dc.getContext('2d')
-      const detect = async (img) => {
-        dctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0)
-        return !!(await tracker.detect(dc, { reset: true }))
-      }
-      const res = await runBenchmark(frames, detect, { onProgress: (d, t) => setProgress(d / t) })
+      setProgress(1)
+      const res = await api.lab(frames)
       if (res.framesUsable === 0) {
         setMsg('No hand was found in the recorded frames. Hold your open hand in front of the camera, with your fingers spread, and run it again.')
         setPhase('error')
@@ -192,15 +182,15 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
           {cam !== 'on' && (
             <div className="absolute inset-0 grid place-items-center bg-night/90 p-6 text-center">
               <div>
-                <p className="mx-auto max-w-xs text-sm text-mute">The lab uses a few seconds of your camera. Frames stay on this device.</p>
+                <p className="mx-auto max-w-xs text-sm text-mute">The lab records about 8 seconds from your camera and sends them to the Python server, which measures and then forgets them.</p>
                 <button onClick={startAll} className="mt-4 inline-flex items-center gap-2 rounded-xl bg-lamp px-4 py-2.5 text-sm font-semibold text-night"><Camera size={16} /> Start camera</button>
               </div>
             </div>
           )}
           {busy && (
             <div className="absolute inset-x-0 bottom-0 bg-night/85 p-4 backdrop-blur">
-              <p className="mb-2 text-sm">{phase === 'capturing' ? 'Keep your open palm in view and move it slowly…' : 'Darkening the frames and looking for your hand…'}</p>
-              <div className="h-1.5 overflow-hidden rounded-full bg-line"><div className="h-full bg-lamp transition-all" style={{ width: `${progress * 100}%` }} /></div>
+              <p className="mb-2 text-sm">{phase === 'capturing' ? 'Keep your open palm in view and move it slowly…' : 'The Python server is darkening the frames and looking for your hand… (up to a minute)'}</p>
+              <div className="h-1.5 overflow-hidden rounded-full bg-line"><div className={`h-full bg-lamp transition-all ${phase === 'running' ? 'animate-pulse' : ''}`} style={{ width: `${progress * 100}%` }} /></div>
             </div>
           )}
         </div>
@@ -221,7 +211,7 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
             <p>You will get a chart like this, measured on your own camera:</p>
             <ul className="mt-3 list-disc space-y-1.5 pl-5">
               <li>The room is darkened to 50%, 30%, 15% and 8% of its brightness, with camera-style grain added.</li>
-              <li>For each level it counts the frames in which a hand is still found: with no boost, a gentle boost and a strong boost.</li>
+              <li>For each level it counts the frames in which a hand is still found: with no boost, with the gentle boost and with the strong boost.</li>
               <li>Only frames where your hand was found at full brightness are counted.</li>
               <li>Then it tells you which setting to use. If no boost helps, it says so.</li>
             </ul>
@@ -261,7 +251,7 @@ export default function LowLightLab({ videoRef, cam, startAll, active, onApply }
             </div>
 
             <p className="mt-3 text-sm leading-relaxed text-mute">
-              Measured on {result.framesUsable} of {result.framesCaptured} frames from this device. “Found” means the detector returned a hand; it is not a measure of how accurate the landmarks are. Results vary with camera, lighting and distance, so quote them as measured on your own setup.
+              Measured by the Python server (MediaPipe Hands) on {result.framesUsable} of {result.framesCaptured} frames from your camera. “Found” means the detector returned a hand; it is not a measure of how accurate the landmarks are. Results vary with camera, lighting and distance, so quote them as measured on your own setup.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <button onClick={copy} className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm hover:bg-raised">{copied ? <Check size={16} /> : <Copy size={16} />} {copied ? 'Copied' : 'Copy as table'}</button>

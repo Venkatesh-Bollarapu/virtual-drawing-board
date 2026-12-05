@@ -52,6 +52,14 @@ class TestLowLight(unittest.TestCase):
         _, applied = lowlight.auto_enhance(self.frame, "off")
         self.assertFalse(applied)
 
+    def test_gentle_boost_is_milder_than_the_full_boost(self):
+        dark = lowlight.darken(self.frame, 0.1)
+        gentle, full = lowlight.enhance(dark, method="gentle"), lowlight.enhance(dark, method="full")
+        self.assertGreater(lowlight.mean_brightness(gentle), lowlight.mean_brightness(dark))
+        self.assertLess(lowlight.mean_brightness(gentle), lowlight.mean_brightness(full))
+        _, applied = lowlight.auto_enhance(dark, "auto", method="gentle")
+        self.assertTrue(applied)
+
 
 if __name__ == "__main__":
     unittest.main()

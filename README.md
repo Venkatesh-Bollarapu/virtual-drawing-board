@@ -1,11 +1,11 @@
 # Gesture-Controlled Virtual Drawing Board
 
-A touchless drawing app: draw, erase, pick colours and change the brush size using only hand gestures in front of a webcam. It comes in two forms that share the same gesture logic:
+A touchless drawing app: draw, erase, pick colours and change the brush size using only hand gestures in front of a webcam. **Everything runs in Python** (OpenCV and MediaPipe). It comes in two forms that share the same code:
 
-- **Airink web studio** (`web/`): a React website with a landing page, a drawing studio and an in-browser low-light lab. Hand tracking runs inside the browser, so video never leaves the device.
-- **Desktop app** (Python, OpenCV and MediaPipe): the original app, plus an optional **gesture classifier you can train on your own hand** with PyTorch.
+- **Desktop app** (`gesture_drawing_board.py`): the original app, plus an optional **gesture classifier you can train on your own hand** with PyTorch.
+- **Web studio** (`board_server.py` + `web/`): a FastAPI server wraps the same `board_engine.py` and a React website shows the camera and the drawing. The website is only the screen: it sends camera pictures to the Python server and paints what comes back. Includes a landing page and a low-light lab that measures on your own camera.
 
-**Live demo:** _add your link here after deploying, for example `https://venkatesh-bollarapu.github.io/virtual-drawing-board/` (see "Deploy the website")_
+**Live demo:** _add your link here after deploying (see "Put it online")_
 
 ## Features
 
@@ -56,40 +56,39 @@ python gesture_drawing_board.py
 
 Options: `--lowlight auto|on|off`, `--model models/gesture_model.npz`, `--alpha 0.5`, `--no-flip`, `--camera 1`.
 
-**Web studio** (needs Node.js 20 or newer):
+**Web studio** (the Python server plus the website):
 
 ```bash
-cd web
-npm install
-npm run dev        # open http://localhost:5173 and allow the camera
+pip install -r requirements.txt
+python board_server.py            # open http://localhost:8000
 ```
+
+To get the website itself (needs Node.js 20 or newer), build it once: `cd web && npm install && npm run build`, then restart the server; it serves `web/dist` at the same address. For website development: `cd web && npm run dev` (open http://localhost:5173; it talks to the server on port 8000).
 
 ## Web studio
 
 | Part | What it does |
 |---|---|
+| `board_server.py` (Python) | FastAPI server. `POST /api/frame` takes one camera picture and returns the gesture, the 21 hand points and, only when it changed, the drawing as a transparent PNG. Also `/api/pen` (mouse and touch strokes, drawn by OpenCV on the same board), `/api/undo`, `/api/clear`, `/api/tool` (colour, brush), `/api/board`, `/api/save` (PNG on white), `/api/detect` and `/api/lab`. Each visitor gets a private board that lives only in memory |
 | Landing page | Explains the project: features, the four-step pipeline, the five gestures, a low-light before/after, the tech stack |
-| Studio > Draw | Live camera board: gestures, colour bar, brush size, undo, clear, save as PNG, mouse fallback when there is no webcam |
-| Studio > Low-light lab | Records about 8 seconds from your camera, darkens the frames in steps, and measures how often a hand is still found with no boost, a gentle boost and a strong boost. It then recommends a setting (including "leave the boost off" if nothing helps) and can apply it to the studio. Copy the table or download the CSV |
+| Studio > Draw | The live camera is drawn by the page at full speed; the Python drawing and hand are painted on top. Colour bar, brush size, **undo** (Ctrl+Z), clear, save as PNG. **No camera? Draw with the mouse or a finger on the screen**: the points are sent to the Python server, which draws the line. Low-light boost: Auto / Always / Off, Gentle or Strong; line smoothing; hand skeleton and camera picture can be hidden |
+| Studio > Low-light lab | Records about 8 seconds from your camera and sends the frames to the Python server, which darkens them in steps (with camera-like grain) and counts how often MediaPipe still finds the hand with no boost, the gentle boost and the strong boost. It then recommends a setting (including "leave the boost off" if nothing helps) and can apply it. Copy the table or download the CSV |
 
-The lab only counts frames in which a hand was found at full brightness, and reports "hand found", not landmark accuracy. Its numbers are measured on the visitor's own device, so quote them as measured on your own setup. The web boost is a JavaScript version of the desktop boost: the gentle option is blur plus gamma, the strong option adds a contrast stretch (the desktop uses OpenCV's CLAHE for that step). Whether a boost helps depends on the camera, so the lab decides; on one test camera the strong boost made detection worse.
+The lab only counts frames in which a hand was found at full brightness, and reports "hand found", not landmark accuracy. Its numbers are measured on the visitor's own camera, so quote them as measured on your own setup. Whether a boost helps depends on the camera, so the lab decides.
 
-## Deploy the website
+Everything the studio does, including undo and mouse drawing, is Python: `board_engine.py` keeps the undo steps and draws the mouse lines. The page only sends pictures and mouse points and shows what comes back.
 
-The site is static files (`web/dist`), so hosting is free and there is no server.
+### Put it online (so nothing has to run on your computer)
 
-**GitHub Pages (recommended, already set up)**
+One address does everything: `deploy/Dockerfile` puts the Python server and the website together on **Render** (free, no credit card). GitHub Pages is not needed:
 
-1. Push this repo to GitHub as `Venkatesh-Bollarapu/virtual-drawing-board` on branch `main`.
-2. On GitHub open **Settings > Pages**, and under **Build and deployment > Source** choose **GitHub Actions**.
-3. Open the **Actions** tab. The workflow "Deploy website" runs on every push (or press **Run workflow**). After about two minutes the site is live at `https://venkatesh-bollarapu.github.io/virtual-drawing-board/`.
-4. Paste that link at the top of this README, in the repo's About box, and on your resume.
+1. Sign up at render.com with your GitHub account.
+2. **New -> Web Service**, pick this repo (public). Name `airink-board`, a region near you, branch `main`.
+3. **Language: Docker**, **Dockerfile Path: `deploy/Dockerfile`**, **Instance type: Free**. No environment variables are needed.
+4. **Create Web Service** and wait about 10 minutes for the first build. Then open the `onrender.com` address Render shows: it serves the website and the Python server together.
+5. That `onrender.com` address is your live link (landing page, studio and low-light lab). Optional, only if you also want a GitHub Pages copy: repo -> Settings -> Secrets and variables -> Actions -> **Variables** -> new variable `SERVER_URL` = that `onrender.com` address (no trailing slash), then run the "Deploy website" workflow again (Settings -> Pages -> Source: **GitHub Actions**).
 
-If your repository has a different name, the link changes accordingly; nothing else needs editing, because the site uses relative paths.
-
-**Netlify or Vercel (alternative):** import the repo; `web/netlify.toml` and `web/vercel.json` already contain the build settings (build `npm run build`, publish `web/dist`).
-
-The camera only works on HTTPS pages or on localhost. All three hosts above use HTTPS.
+What to expect on the free plan: 512 MB RAM and a small slice of a CPU, so tracking is slower than on your own computer (each picture also travels over the internet), and drawing lags a little behind your finger. The server sleeps after 15 minutes without visitors and needs about a minute to wake up (the website shows a "waking up" screen). A board uses about 85 MB, so only 2 boards are kept (`MAX_BOARDS`); if a third person starts drawing, the board that was idle longest starts again empty. Pictures are processed in memory and nothing is saved. For smooth drawing, run the desktop app.
 
 ## Low-light mode
 
@@ -99,7 +98,7 @@ Webcam frames in a dim room are dark and full of sensor noise. For frames with a
 2. applies gamma correction towards a target brightness
 3. applies CLAHE (adaptive histogram equalisation) on the lightness channel
 
-Measure the effect on your own footage instead of guessing. Use the **Low-light lab** in the web studio, or record a short clip in normal light with your hand visible and run:
+Measure the effect on your own footage instead of guessing. Use the **Low-light lab** in the web studio (it runs the same Python code on the server), or record a short clip in normal light with your hand visible and run:
 
 ```bash
 python eval_lowlight.py --source my_hand_clip.mp4
@@ -125,10 +124,12 @@ python gesture_drawing_board.py --model models/gesture_model.npz
 ## Project structure
 
 ```
-web/                       Airink website (React + Vite + Tailwind), see web/README.md
+web/                       Airink website (React + Vite + Tailwind), the screen for board_server.py
+deploy/Dockerfile          builds the website and runs the Python server (Render)
 .github/workflows/         deploy-web.yml publishes web/ to GitHub Pages
 gesture_drawing_board.py   desktop app
-board_engine.py            drawing logic of the desktop app
+board_server.py            FastAPI server for the web studio (uses board_engine.py)
+board_engine.py            drawing logic shared by the desktop app and the server
 gestures.py                landmark helpers, rule-based classifier, NumPy model inference
 lowlight.py                low-light boost + dim-room simulation
 benchmark.py               low-light benchmark (used by eval_lowlight.py)
@@ -144,7 +145,7 @@ results/, models/          generated outputs
 
 ```bash
 python -m unittest discover -s tests -v      # desktop logic
-cd web && npm test                           # website logic: gestures, drawing/undo, low-light, benchmark
+cd web && npm test                           # the little logic left in the page (texts, lab table, server address)
 ```
 
 ## Limitations
@@ -152,7 +153,7 @@ cd web && npm test                           # website logic: gestures, drawing/
 - One hand at a time; the same-lighting and plain-background assumptions of any webcam tracker apply.
 - Thresholds such as `PINCH_RATIO` in `gestures.py` may need tuning for your hand and camera.
 - Very dark scenes can still fail - low-light mode improves detection, it does not make it perfect.
-- The desktop app has no undo; the web studio does.
+- Undo keeps the last 30 strokes; Clear can be undone too.
 - The web studio uses the rule-based gestures only (no trained model).
 
 ## Tech stack

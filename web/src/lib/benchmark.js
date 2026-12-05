@@ -1,52 +1,7 @@
-// Measures how often a hand is found at different darkness levels, for several boost strategies.
-// Everything is measured on the visitor's own frames - nothing here is a canned number.
-import { darken, enhance, meanBrightness } from './lowlight.js'
+// Helpers for showing the low-light lab results. The measuring itself is done by the Python server (board_server.py,
+// POST /api/lab), on the visitor's own frames - nothing here is a canned number.
 
-export const LEVELS = [1.0, 0.5, 0.3, 0.15, 0.08]
 export const MIN_RELIABLE_FRAMES = 12
-
-export const VARIANTS = [
-  { id: 'none', label: 'No boost', apply: (img) => img },
-  { id: 'gentle', label: 'Gentle boost', apply: (img) => enhance(img, { method: 'gentle' }) },
-  { id: 'full', label: 'Strong boost', apply: (img) => enhance(img, { method: 'full' }) },
-]
-
-/**
- * @param frames   array of { data, width, height } captured from the camera
- * @param detect   async (img) => boolean : was a hand found?
- * @param onProgress (done, total) => void
- *
- * Only frames in which a hand is found at full brightness are counted, so the result answers
- * "of the frames where a hand was visible, how many still work when the room gets darker?".
- */
-export async function runBenchmark(frames, detect, { levels = LEVELS, variants = VARIANTS, onProgress = () => {}, noise = 4 } = {}) {
-  const usable = []
-  for (const f of frames) if (await detect(f)) usable.push(f)
-  const total = usable.length * levels.length * variants.length
-  let done = 0
-  const rows = []
-  for (const level of levels) {
-    const hits = Object.fromEntries(variants.map((v) => [v.id, 0]))
-    let bright = 0
-    for (let i = 0; i < usable.length; i++) {
-      const dark = level >= 1 ? usable[i] : darken(usable[i], level, { noise, seed: i + 1 })
-      bright += meanBrightness(dark)
-      for (const v of variants) {
-        if (await detect(v.apply(dark))) hits[v.id]++
-        done++
-        onProgress(done, total)
-      }
-    }
-    const n = usable.length
-    rows.push({
-      level,
-      brightness: n ? bright / n : 0,
-      n,
-      rates: Object.fromEntries(variants.map((v) => [v.id, n ? hits[v.id] / n : 0])),
-    })
-  }
-  return { rows, variants: variants.map(({ id, label }) => ({ id, label })), framesCaptured: frames.length, framesUsable: usable.length }
-}
 
 /**
  * Picks the strategy to use. Looks at the dim levels (30% brightness and darker) and only recommends a boost

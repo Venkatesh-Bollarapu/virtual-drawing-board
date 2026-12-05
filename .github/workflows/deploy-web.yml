@@ -1,5 +1,8 @@
 name: Deploy website
 
+# Builds the website in web/ and publishes it with GitHub Pages every time you push to main.
+# One-time setup: GitHub repo -> Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+
 on:
   push:
     branches: [main]
@@ -31,6 +34,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          # Address of the online Python server. Set it once: repo -> Settings -> Secrets and variables -> Actions -> Variables -> SERVER_URL
+          VITE_SERVER_URL: ${{ vars.SERVER_URL || 'http://localhost:8000' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist

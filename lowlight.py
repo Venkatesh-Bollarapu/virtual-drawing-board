@@ -22,8 +22,11 @@ def is_dark(frame_bgr, threshold=90.0):
     return mean_brightness(frame_bgr) < threshold
 
 
-def enhance(frame_bgr, target=110.0):
-    """Brighten a dim frame (denoise if very dark, gamma towards `target` mean brightness, then CLAHE)."""
+def enhance(frame_bgr, target=110.0, method="full"):
+    """Brighten a dim frame (denoise if very dark, gamma towards `target` mean brightness, then CLAHE).
+
+    method "full" does all three steps. method "gentle" stops after the gamma step (and never brightens by more
+    than gamma 0.5), because stretching the contrast of a very noisy dark picture can make detection worse."""
     mean = max(mean_brightness(frame_bgr), 1.0)
     if mean < DENOISE_BELOW:
         frame_bgr = cv2.GaussianBlur(frame_bgr, (5, 5), 0)
@@ -31,20 +34,22 @@ def enhance(frame_bgr, target=110.0):
         gamma = 1.0
     else:
         # gamma < 1 brightens; chosen so that the current mean maps to `target`
-        gamma = float(np.clip(np.log(target / 255.0) / np.log(mean / 255.0), 0.3, 1.0))
+        gamma = float(np.clip(np.log(target / 255.0) / np.log(mean / 255.0), 0.5 if method == "gentle" else 0.3, 1.0))
     lut = (255.0 * (np.arange(256) / 255.0) ** gamma).astype(np.uint8)
     out = cv2.LUT(frame_bgr, lut)
+    if method == "gentle":
+        return out
     l, a, b = cv2.split(cv2.cvtColor(out, cv2.COLOR_BGR2LAB))
     out = cv2.merge((_CLAHE.apply(l), a, b))
     return cv2.cvtColor(out, cv2.COLOR_LAB2BGR)
 
 
-def auto_enhance(frame_bgr, mode="auto", threshold=90.0):
-    """mode: 'auto' (only when dark), 'on' (always) or 'off'. Returns (frame, was_enhanced)."""
+def auto_enhance(frame_bgr, mode="auto", threshold=90.0, method="full"):
+    """mode: 'auto' (only when dark), 'on' (always) or 'off'. method: 'full' or 'gentle'. Returns (frame, was_enhanced)."""
     if mode == "off":
         return frame_bgr, False
     if mode == "on" or is_dark(frame_bgr, threshold):
-        return enhance(frame_bgr), True
+        return enhance(frame_bgr, method=method), True
     return frame_bgr, False
 
 

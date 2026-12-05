@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parent
 WEB_DIST = ROOT / "web" / "dist"
 MODEL_PATH = os.environ.get("BOARD_MODEL", "")      # optional learned gesture model, e.g. models/gesture_model.npz
 WIDTH, HEIGHT = 640, 480                            # the size the website sends; also what the desktop app uses
+# 0 = lite hand model (about twice as fast, fine for the web studio); 1 = full model. Set BOARD_MODEL_COMPLEXITY=1 on a faster server.
+MODEL_COMPLEXITY = int(os.environ.get("BOARD_MODEL_COMPLEXITY", "0"))
 MAX_BOARDS = int(os.environ.get("MAX_BOARDS", "2"))   # every board holds its own MediaPipe model (about 85 MB): keep memory small
 IDLE_SECONDS = 180
 MAX_SIDE = 1280
@@ -73,25 +75,44 @@ def png_b64(img):
     return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode()
 
 
-def overlay_png(board, bar_h):
-    """The drawing plus colour bar as a transparent PNG: only the lines and the bar are opaque, so the page can lay it over the camera."""
+def board_png(board, box=None):
+    """The drawing (or just the box x0,y0,x1,y1 of it) as a transparent PNG: only the lines are opaque, so the page can lay it
+    over the camera. The colour bar is not part of it: the page paints that itself."""
+    if box is not None:
+        x0, y0, x1, y1 = box
+        board = board[y0:y1, x0:x1]
     rgba = cv2.cvtColor(board, cv2.COLOR_BGR2BGRA)
     rgba[:, :, 3] = 0
     rgba[board.any(axis=2), 3] = 255
-    rgba[:bar_h, 3] = 255
-    return png_b64(rgba)
+    ok, buf = cv2.imencode(".png", rgba, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode()
 
 
 def board_payload(entry, ver=""):
-    """What the page needs to show the board: the board's version, its overlay picture (only if the page's copy `ver` is old)
-    and the chosen colour and brush."""
+    """What the page needs to show the board. `ver` is the version the page already has. The reply says how to bring it up to
+    date: kind "none" (nothing changed), "delta" (only the small box `rect` changed) or "full" (the whole drawing).
+    `base` is the version a "delta" must be applied on top of, so the page can tell if it missed a step."""
     b = entry["board"]
-    board = b.make_board_view()
-    version = format(zlib.crc32(board.tobytes()), "x")
-    overlay = overlay_png(board, b.bar_h) if version != ver else None
-    entry["ver"] = version
-    return {"ver": version, "board": overlay, "slot": b.slot, "brush": b.brush, "barHeight": b.bar_h,
-            "width": WIDTH, "height": HEIGHT, "canUndo": bool(b.history)}
+    version = f"{b.token}-{b.rev}"
+    base = ver
+    if ver == version:
+        kind, png, rect = "none", None, None
+    elif ver and ver == entry.get("sent") and not b.dirty_all:
+        box = None
+        if b.dirty is not None:
+            x0, y0, x1, y1 = b.dirty
+            box = (max(0, int(x0)), max(0, int(y0)), min(WIDTH, int(x1) + 1), min(HEIGHT, int(y1) + 1))
+        if box is None or box[2] <= box[0] or box[3] <= box[1]:
+            kind, png, rect = "none", None, None
+        else:
+            kind, png, rect = "delta", board_png(b.board, box), box
+    else:
+        kind, png, rect, base = "full", board_png(b.board), None, ""
+    if kind != "none" or ver != version:
+        b.dirty, b.dirty_all = None, False                  # the page is now told about everything up to this version
+        entry["sent"] = version
+    return {"ver": version, "base": base, "kind": kind, "board": png, "rect": rect, "slot": b.slot, "brush": b.brush,
+            "barHeight": b.bar_h, "width": WIDTH, "height": HEIGHT, "canUndo": bool(b.history)}
 
 
 def client_board(cid, lowlight_mode="auto", alpha=0.5):
@@ -104,8 +125,9 @@ def client_board(cid, lowlight_mode="auto", alpha=0.5):
         while len(BOARDS) >= MAX_BOARDS:                                   # make room: close the one unused the longest
             oldest = min(BOARDS, key=lambda k: BOARDS[k]["seen"])
             BOARDS.pop(oldest)["board"].close()
-        BOARDS[cid] = {"board": DrawingBoard(WIDTH, HEIGHT, alpha=alpha, lowlight_mode=lowlight_mode, model=gesture_model()),
-                       "seen": now, "ver": None}
+        BOARDS[cid] = {"board": DrawingBoard(WIDTH, HEIGHT, alpha=alpha, lowlight_mode=lowlight_mode, model=gesture_model(),
+                                       model_complexity=MODEL_COMPLEXITY),
+                       "seen": now, "sent": None}
     entry = BOARDS[cid]
     entry["seen"] = now
     return entry
@@ -115,7 +137,7 @@ def warm_up():
     """Load MediaPipe at start-up, so the first pictures are not slow (on a small free server this takes a while)."""
     try:
         with LOCK:
-            b = DrawingBoard(WIDTH, HEIGHT)
+            b = DrawingBoard(WIDTH, HEIGHT, model_complexity=MODEL_COMPLEXITY)
             b.process(np.zeros((HEIGHT, WIDTH, 3), np.uint8))
             b.close()
     except Exception as exc:  # noqa: BLE001 - never stop the server because of the warm-up
@@ -167,7 +189,7 @@ def frame(image: UploadFile = File(...), client: str = Form("default"), lowlight
             b.slot = slot
         if 2 <= brush <= 40:
             b.brush = brush
-        r = b.process(img, draw_landmarks=False)
+        r = b.process(img, draw_landmarks=False, render=False)
         out = board_payload(entry, ver)
         out.update({"gesture": r.gesture, "handFound": r.hand_found, "boosted": r.boosted,
                     "points": r.points, "tip": r.tip, "brightness": round(lowlight.mean_brightness(img), 1),

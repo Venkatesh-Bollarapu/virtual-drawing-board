@@ -295,5 +295,45 @@ class TestBoardApi(unittest.TestCase):
         self.assertEqual(set(r["rows"][0]["rates"]), {"none", "gentle", "full"})
 
 
+    # ---- the page is only sent what changed (a small box) so strokes stay quick on a slow server --------------------------
+    def test_after_the_first_full_picture_only_the_changed_box_is_sent(self):
+        first = self.c.get("/api/board", params={"client": "a"}).json()
+        self.assertEqual(first["kind"], "full")
+        r = self.pen([[100, 250], [140, 250]], start=True, end=True, ver=first["ver"])
+        self.assertEqual((r["kind"], r["base"]), ("delta", first["ver"]))
+        x0, y0, x1, y1 = r["rect"]
+        self.assertTrue(x1 - x0 < 100 and y1 - y0 < 40, r["rect"])             # a short line: a small box, not 640x480
+        self.assertLessEqual(x0, 100)
+        self.assertGreaterEqual(x1, 140)
+        again = self.c.get("/api/board", params={"client": "a", "ver": r["ver"]}).json()
+        self.assertEqual((again["kind"], again["board"]), ("none", None))
+
+    def test_a_page_that_missed_a_step_gets_the_whole_drawing(self):
+        first = self.c.get("/api/board", params={"client": "a"}).json()
+        self.pen([[100, 250], [140, 250]], start=True, end=True, ver=first["ver"])      # the page never saw this answer
+        r = self.pen([[100, 300], [140, 300]], start=True, end=True, ver=first["ver"])
+        self.assertEqual(r["kind"], "full")
+        self.assertEqual(self.c.get("/api/board", params={"client": "a", "ver": ""}).json()["kind"], "full")
+
+    def test_undo_and_clear_send_the_whole_drawing(self):
+        first = self.pen([[100, 250], [300, 250]], start=True, end=True)
+        for path in ("/api/undo", "/api/clear"):
+            r = self.c.post(path, data={"client": "a", "ver": first["ver"]}).json()
+            self.assertEqual(r["kind"], "full")
+            first = r
+
+    def test_changing_colour_does_not_resend_the_drawing(self):
+        first = self.c.get("/api/board", params={"client": "a"}).json()
+        r = self.c.post("/api/tool", data={"client": "a", "slot": "2", "ver": first["ver"]}).json()
+        self.assertEqual((r["kind"], r["board"], r["slot"]), ("none", None, 2))
+
+    def test_the_picture_sent_has_no_colour_bar(self):
+        import base64
+        r = self.c.get("/api/board", params={"client": "a"}).json()
+        img = cv2.imdecode(np.frombuffer(base64.b64decode(r["board"].split(",", 1)[1]), np.uint8), cv2.IMREAD_UNCHANGED)
+        self.assertEqual(img.shape[2], 4)
+        self.assertEqual(int(img[:, :, 3].max()), 0)                           # nothing drawn yet: fully transparent, bar included
+
+
 if __name__ == "__main__":
     unittest.main()

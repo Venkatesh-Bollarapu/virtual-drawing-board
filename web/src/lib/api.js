@@ -47,7 +47,7 @@ const form = (fields) => {
   }
   return f
 }
-export const canvasBlob = (canvas, q = 0.8) => new Promise((res) => canvas.toBlob(res, 'image/jpeg', q))
+export const canvasBlob = (canvas, q = 0.65) => new Promise((res) => canvas.toBlob(res, 'image/jpeg', q))
 
 export const api = {
   health: () => json('/api/health', {}, 8000),

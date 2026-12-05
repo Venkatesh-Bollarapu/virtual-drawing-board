@@ -27,6 +27,37 @@ const SMOOTH = { low: 0.8, medium: 0.5, high: 0.3 }   // the server's --alpha: h
 const GUIDE = ['draw', 'pause', 'erase', 'resize', 'select']
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// The colour bar is the page's own control (the Python server only decides which colour is picked, by a pinch or a click).
+function drawBar(ctx, sel) {
+  ctx.save()
+  ctx.fillStyle = 'rgba(10,17,23,0.78)'
+  ctx.fillRect(0, 0, W, BAR)
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'
+  ctx.fillRect(0, BAR - 1, W, 1)
+  SLOTS.forEach((sl, i) => {
+    const cx = ((i + 0.5) * W) / SLOTS.length
+    const cy = 38
+    const on = i === sel
+    const rad = on ? 28 : 23
+    if (on) { ctx.strokeStyle = '#e9eef4'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, rad + 6, 0, Math.PI * 2); ctx.stroke() }
+    if (sl.color) {
+      ctx.fillStyle = sl.color
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fill()
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.5; ctx.stroke()
+    } else {                                               // eraser: a light block with a slanted edge
+      ctx.fillStyle = '#e9eef4'
+      ctx.beginPath(); ctx.roundRect(cx - rad, cy - rad * 0.7, rad * 2, rad * 1.4, 6); ctx.fill()
+      ctx.fillStyle = '#9aa7b6'
+      ctx.beginPath(); ctx.moveTo(cx - rad * 0.1, cy - rad * 0.7); ctx.lineTo(cx + rad, cy - rad * 0.7); ctx.lineTo(cx + rad, cy + rad * 0.7); ctx.lineTo(cx - rad * 0.55, cy + rad * 0.7); ctx.closePath(); ctx.fill()
+    }
+    ctx.fillStyle = on ? '#e9eef4' : '#9aa7b6'
+    ctx.font = '600 13px Inter, system-ui, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.fillText(sl.label, cx, BAR - 10)
+  })
+  ctx.restore()
+}
+
 function cameraMessage(e) {
   if (!window.isSecureContext) return 'The camera only works on HTTPS pages or on localhost.'
   if (e?.name === 'NotAllowedError') return 'Camera access was blocked. Allow the camera for this site in your browser’s address bar, then try again.'
@@ -65,7 +96,7 @@ export default function Studio() {
   const stage = useRef(null)
   const videoRef = useRef(null)
   const streamRef = useRef(null)
-  const R = useRef({ ver: '', board: null, latest: null, userSetAt: 0, fps: 0, trail: [], queue: [], busy: false, down: false, startNext: false, endNext: false, stroke: 0 })
+  const R = useRef({ ver: '', canvas: null, chain: Promise.resolve(), latest: null, userSetAt: 0, fps: 0, trail: [], queue: [], busy: false, down: false, startNext: false, endNext: false, stroke: 0 })
   const CLIENT = useRef(clientId()).current
   const settingsRef = useRef(settings); settingsRef.current = settings
   const camRef = useRef(cam); camRef.current = cam
@@ -75,10 +106,26 @@ export default function Studio() {
   // ---- what the server says about the board (used by every request below) ----------------------------------
   const apply = useCallback((res, { tools = false, done } = {}) => {
     const r = R.current
-    r.ver = res.ver
     setCanUndo(!!res.canUndo)
     if (tools) { setSlot(res.slot); setBrush(res.brush) }
-    if (res.board) { const img = new Image(); img.onload = () => { r.board = img; done?.() }; img.src = res.board } else done?.()
+    // answers are applied one after another, in the order they arrived
+    r.chain = r.chain.then(() => new Promise((resolve) => {
+      const finish = () => { done?.(); resolve() }
+      if (res.kind === 'none') { r.ver = r.ver === res.base ? res.ver : ''; finish(); return }
+      if (res.kind === 'delta' && r.ver !== res.base) { r.ver = ''; finish(); return }   // missed a step: ask for the whole drawing next time
+      const img = new Image()
+      img.onload = () => {
+        if (!r.canvas) { r.canvas = document.createElement('canvas'); r.canvas.width = res.width; r.canvas.height = res.height }
+        const ctx = r.canvas.getContext('2d')
+        const [x, y, x1, y1] = res.kind === 'full' ? [0, 0, res.width, res.height] : res.rect
+        ctx.clearRect(x, y, x1 - x, y1 - y)
+        ctx.drawImage(img, x, y)
+        r.ver = res.ver
+        finish()
+      }
+      img.onerror = () => { r.ver = ''; finish() }
+      img.src = res.board
+    }))
   }, [])
 
   // show the empty board and colour bar right away, even before the camera is on (so the mouse works too)
@@ -160,7 +207,7 @@ export default function Studio() {
         ctx.fillStyle = 'rgba(10,17,23,0.18)'
         ctx.fillRect(0, 0, W, H)
       }
-      if (r.board) ctx.drawImage(r.board, 0, 0)
+      if (r.canvas) ctx.drawImage(r.canvas, 0, 0)
       // a thin line for the mouse stroke the server has not answered yet; Python draws the real one
       ctx.save()
       ctx.lineCap = 'round'; ctx.lineJoin = 'round'
@@ -171,6 +218,7 @@ export default function Studio() {
         ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke()
       }
       ctx.restore()
+      drawBar(ctx, slotRef.current)
       const l = r.latest
       if (l && l.points && performance.now() - l.at < 1500) {      // old hands are not kept when the server stops answering
         if (s.skeleton) {
